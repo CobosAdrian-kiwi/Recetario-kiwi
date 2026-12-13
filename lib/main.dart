@@ -1,9 +1,13 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
+import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   runApp(
@@ -114,9 +118,10 @@ class _MainAppState extends State<MainApp> {
         title: const Text('Recetario kiwi'),
         actions: [
           IconButton(
-            onPressed: _irADescubrir, 
+            onPressed: _irADescubrir,
             icon: const Icon(Icons.search),
-            tooltip: 'Descubrir Recetas',)
+            tooltip: 'Descubrir Recetas',
+          )
         ],
       ),
       floatingActionButton: FloatingActionButton(
@@ -156,6 +161,7 @@ class _MainAppState extends State<MainApp> {
                           receta: recetas[index],
                           onEditar: () => _editarReceta(index),
                           onEliminar: () => eliminarReceta(recetas[index]),
+                          onVerDetalle: () => _irAVistaDetallada(index),
                         ),
                       ),
                     ),
@@ -203,6 +209,22 @@ class _MainAppState extends State<MainApp> {
     }
   }
 
+  Future<void> _irAVistaDetallada(int index) async {
+    final recetaActualizada = await Navigator.push<Receta>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => PantallaDetalleReceta(receta: recetas[index]),
+      ),
+    );
+
+    if (recetaActualizada != null) {
+      setState(() {
+        recetas[index] = recetaActualizada;
+      });
+      await _guardarRecetas();
+    }
+  }
+
   Future<void> eliminarReceta(Receta receta) async {
     setState(() {
       recetas.remove(receta);
@@ -245,6 +267,8 @@ class Receta {
   final IconData icono;
   final Color colorFondo;
   final int minutosPreparacion;
+  final String? imagenUrl;    // Para recetas descubiertas por API
+  final String? imagenBase64; // Para imágenes subidas desde el dispositivo
 
   Receta({
     required this.titulo,
@@ -253,7 +277,31 @@ class Receta {
     required this.icono,
     required this.colorFondo,
     required this.minutosPreparacion,
+    this.imagenUrl,
+    this.imagenBase64,
   });
+
+  Receta copyWith({
+    String? titulo,
+    List<String>? ingredientes,
+    List<String>? procesos,
+    IconData? icono,
+    Color? colorFondo,
+    int? minutosPreparacion,
+    String? imagenUrl,
+    String? imagenBase64,
+  }) {
+    return Receta(
+      titulo: titulo ?? this.titulo,
+      ingredientes: ingredientes ?? this.ingredientes,
+      procesos: procesos ?? this.procesos,
+      icono: icono ?? this.icono,
+      colorFondo: colorFondo ?? this.colorFondo,
+      minutosPreparacion: minutosPreparacion ?? this.minutosPreparacion,
+      imagenUrl: imagenUrl ?? this.imagenUrl,
+      imagenBase64: imagenBase64 ?? this.imagenBase64,
+    );
+  }
 
   Map<String, dynamic> toJson() {
     return {
@@ -265,6 +313,8 @@ class Receta {
       'iconoFontPackage': icono.fontPackage,
       'colorFondo': colorFondo.toARGB32(),
       'minutosPreparacion': minutosPreparacion,
+      'imagenUrl': imagenUrl,
+      'imagenBase64': imagenBase64,
     };
   }
 
@@ -282,15 +332,9 @@ class Receta {
         json['colorFondo'] as int? ?? Colors.green.shade100.toARGB32(),
       ),
       minutosPreparacion: json['minutosPreparacion'] as int? ?? 10,
+      imagenUrl: json['imagenUrl'] as String?,
+      imagenBase64: json['imagenBase64'] as String?,
     );
-  }
-
-  void anadirIngrediente(String ingrediente) {
-    ingredientes.add(ingrediente);
-  }
-
-  void eliminarIngrediente(String ingrediente) {
-    ingredientes.remove(ingrediente);
   }
 }
 
@@ -298,12 +342,14 @@ class TarjetaReceta extends StatefulWidget {
   final Receta receta;
   final VoidCallback? onEditar;
   final VoidCallback? onEliminar;
+  final VoidCallback? onVerDetalle;
 
   const TarjetaReceta({
     super.key,
     required this.receta,
     this.onEditar,
     this.onEliminar,
+    this.onVerDetalle,
   });
 
   @override
@@ -428,7 +474,9 @@ class _TarjetaRecetaState extends State<TarjetaReceta> {
                       ),
                     ],
                   ),
-                  if (widget.onEditar != null || widget.onEliminar != null) ...[
+                  if (widget.onEditar != null ||
+                      widget.onEliminar != null ||
+                      widget.onVerDetalle != null) ...[
                     const SizedBox(height: 10),
                     Wrap(
                       alignment: WrapAlignment.end,
@@ -447,6 +495,12 @@ class _TarjetaRecetaState extends State<TarjetaReceta> {
                             icon: const Icon(Icons.delete_outline),
                             label: const Text('Eliminar receta'),
                           ),
+                        if (widget.onVerDetalle != null)
+                          IconButton(
+                            onPressed: widget.onVerDetalle,
+                            icon: const Icon(Icons.description_outlined),
+                            tooltip: 'Ver ficha completa',
+                          ),
                       ],
                     ),
                   ],
@@ -460,7 +514,305 @@ class _TarjetaRecetaState extends State<TarjetaReceta> {
   }
 }
 
-// PANTALLA FORMULARIO RECETA
+// =========================================================================
+// NUEVA PANTALLA DE DETALLE DE RECETA (CON SUBIDA, CONVERSIÓN A PNG Y DESCARGA)
+// =========================================================================
+class PantallaDetalleReceta extends StatefulWidget {
+  final Receta receta;
+
+  const PantallaDetalleReceta({super.key, required this.receta});
+
+  @override
+  State<PantallaDetalleReceta> createState() => _PantallaDetalleRecetaState();
+}
+
+class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
+  late Receta _receta;
+  bool _procesandoImagen = false;
+  bool _huboCambios = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _receta = widget.receta;
+  }
+
+  /// Selecciona una imagen de la galería, la convierte a PNG y la guarda en la receta
+  Future<void> _subirYConvertirAPng() async {
+    final picker = ImagePicker();
+    final XFile? archivo = await picker.pickImage(source: ImageSource.gallery);
+    if (archivo == null) return;
+
+    setState(() => _procesandoImagen = true);
+
+    try {
+      final bytesOriginales = await archivo.readAsBytes();
+      final imagenDecodificada = img.decodeImage(bytesOriginales);
+
+      if (imagenDecodificada == null) {
+        throw Exception('Formato de imagen no soportado');
+      }
+
+      // Convertir a PNG
+      final Uint8List pngBytes = Uint8List.fromList(img.encodePng(imagenDecodificada));
+      final String base64Png = base64Encode(pngBytes);
+
+      setState(() {
+        _receta = _receta.copyWith(imagenBase64: base64Png);
+        _huboCambios = true;
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Imagen subida y convertida a PNG')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al procesar la imagen: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _procesandoImagen = false);
+    }
+  }
+
+  /// Descarga la imagen actual de la receta en formato .png
+  Future<void> _descargarPng() async {
+    if (_receta.imagenBase64 == null && _receta.imagenUrl == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Primero sube una imagen para descargarla')),
+      );
+      return;
+    }
+
+    setState(() => _procesandoImagen = true);
+
+    try {
+      Uint8List pngBytes;
+
+      if (_receta.imagenBase64 != null) {
+        // Ya está convertida a PNG en Base64
+        pngBytes = base64Decode(_receta.imagenBase64!);
+      } else {
+        // Viene de URL (TheMealDB suele ser JPG): la descargamos y convertimos a PNG
+        final respuesta = await http.get(Uri.parse(_receta.imagenUrl!));
+        if (respuesta.statusCode != 200) {
+          throw Exception('No se pudo descargar la imagen original');
+        }
+        final imagenDecodificada = img.decodeImage(respuesta.bodyBytes);
+        if (imagenDecodificada == null) {
+          throw Exception('Error al decodificar la imagen de red');
+        }
+        pngBytes = Uint8List.fromList(img.encodePng(imagenDecodificada));
+      }
+
+      final nombreLimpio = _receta.titulo
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+
+      await FileSaver.instance.saveFile(
+        name: nombreLimpio.isEmpty ? 'receta' : nombreLimpio,
+        bytes: pngBytes,
+        ext: 'png',
+        mimeType: MimeType.png,
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Imagen PNG descargada correctamente')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al descargar PNG: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _procesandoImagen = false);
+    }
+  }
+
+  Widget _construirVisorImagen() {
+    if (_receta.imagenBase64 != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Image.memory(
+          base64Decode(_receta.imagenBase64!),
+          height: 220,
+          width: double.infinity,
+          fit: BoxFit.cover,
+        ),
+      );
+    }
+
+    if (_receta.imagenUrl != null && _receta.imagenUrl!.isNotEmpty) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Image.network(
+          _receta.imagenUrl!,
+          height: 220,
+          width: double.infinity,
+          fit: BoxFit.cover,
+        ),
+      );
+    }
+
+    // Placeholder si la receta aún no tiene imagen
+    return Container(
+      height: 180,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: _receta.colorFondo,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.green.shade400, width: 1.5),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(_receta.icono, size: 48, color: Colors.green.shade800),
+          const SizedBox(height: 8),
+          Text(
+            'Sin imagen todavía',
+            style: TextStyle(
+              color: Colors.green.shade900,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool tieneImagen =
+        _receta.imagenBase64 != null || _receta.imagenUrl != null;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        Navigator.pop(context, _huboCambios ? _receta : null);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: Colors.green.shade300,
+          title: const Text('Detalle de Receta'),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () =>
+                Navigator.pop(context, _huboCambios ? _receta : null),
+          ),
+        ),
+        body: Column(
+          children: [
+            if (_procesandoImagen) const LinearProgressIndicator(),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _construirVisorImagen(),
+                    const SizedBox(height: 16),
+                    Text(
+                      _receta.titulo,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Chip(
+                      avatar: const Icon(Icons.timer, size: 18),
+                      label: Text('${_receta.minutosPreparacion} min'),
+                      backgroundColor: Colors.green.shade100,
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Ingredientes:',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ..._receta.ingredientes.map(
+                      (ing) => Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text('• $ing'),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Pasos:',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ..._receta.procesos.map(
+                      (paso) => Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text('- $paso'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // Barra inferior fija igual que en PantallaDescubrirReceta
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                boxShadow: const [
+                  BoxShadow(
+                    color: Colors.black12,
+                    blurRadius: 4,
+                    offset: Offset(0, -2),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed:
+                          _procesandoImagen ? null : _subirYConvertirAPng,
+                      icon: const Icon(Icons.upload_file),
+                      label: Text(tieneImagen ? 'Cambiar foto' : 'Subir foto'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: (_procesandoImagen || !tieneImagen)
+                          ? null
+                          : _descargarPng,
+                      icon: const Icon(Icons.download),
+                      label: const Text('Descargar PNG'),
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// =========================================================================
+// PANTALLA FORMULARIO RECETA (PRESERVANDO IMAGEN AL EDITAR)
+// =========================================================================
 class PantallaNuevaReceta extends StatefulWidget {
   final Receta? recetaInicial;
 
@@ -535,6 +887,8 @@ class _PantallaNuevaEstado extends State<PantallaNuevaReceta> {
         procesos: procesos,
         icono: widget.recetaInicial?.icono ?? Icons.restaurant,
         colorFondo: widget.recetaInicial?.colorFondo ?? Colors.green.shade100,
+        imagenUrl: widget.recetaInicial?.imagenUrl,
+        imagenBase64: widget.recetaInicial?.imagenBase64,
       );
 
       Navigator.pop(context, recetaResultado);
@@ -661,8 +1015,6 @@ class _PantallaNuevaEstado extends State<PantallaNuevaReceta> {
                 },
               ),
               const SizedBox(height: 24),
-
-              // CAMPO DURACIÓN (Solo números, sin letras)
               TextFormField(
                 controller: _duracionController,
                 keyboardType: TextInputType.number,
@@ -687,8 +1039,6 @@ class _PantallaNuevaEstado extends State<PantallaNuevaReceta> {
                 },
               ),
               const SizedBox(height: 24),
-
-              // BOTÓN VALIDAR Y GUARDAR
               ElevatedButton.icon(
                 onPressed: _validarYGuardar,
                 icon: const Icon(Icons.save),
@@ -702,8 +1052,6 @@ class _PantallaNuevaEstado extends State<PantallaNuevaReceta> {
                 ),
               ),
               const SizedBox(height: 12),
-
-              // BOTÓN CANCELAR / VOLVER
               TextButton(
                 onPressed: () => Navigator.pop(context),
                 child: const Text('Cancelar y volver'),
@@ -716,7 +1064,9 @@ class _PantallaNuevaEstado extends State<PantallaNuevaReceta> {
   }
 }
 
-
+// =========================================================================
+// PANTALLA DESCUBRIR RECETA (AHORA GUARDA TAMBIÉN LA URL DE LA IMAGEN)
+// =========================================================================
 class PantallaDescubrirReceta extends StatefulWidget {
   const PantallaDescubrirReceta({super.key});
 
@@ -753,7 +1103,6 @@ class _PantallaDescubrirRecetaState extends State<PantallaDescubrirReceta> {
         final listaMeals = datos['meals'] as List<dynamic>;
         final meal = listaMeals.first as Map<String, dynamic>;
 
-        // TheMealDB guarda los ingredientes del 1 al 20 en campos separados
         final List<String> ingredientes = [];
         for (int i = 1; i <= 20; i++) {
           final ing = (meal['strIngredient$i'] as String?)?.trim() ?? '';
@@ -763,7 +1112,6 @@ class _PantallaDescubrirRecetaState extends State<PantallaDescubrirReceta> {
           }
         }
 
-        // Dividimos el texto largo de instrucciones en pasos individuales
         final instruccionesRaw = meal['strInstructions'] as String? ?? '';
         final procesos = instruccionesRaw
             .split(RegExp(r'\r?\n'))
@@ -771,20 +1119,23 @@ class _PantallaDescubrirRecetaState extends State<PantallaDescubrirReceta> {
             .where((linea) => linea.isNotEmpty)
             .toList();
 
+        final urlFoto = meal['strMealThumb'] as String?;
+
         final recetaMapeada = Receta(
           titulo: meal['strMeal'] as String? ?? 'Receta sin nombre',
           ingredientes:
               ingredientes.isNotEmpty ? ingredientes : ['Sin ingredientes'],
           procesos: procesos.isNotEmpty ? procesos : ['Seguir preparación'],
-          minutosPreparacion: 30, // La API no da minutos, ponemos 30 por defecto
+          minutosPreparacion: 30,
           icono: Icons.public,
           colorFondo: Colors.green.shade200,
+          imagenUrl: urlFoto, // Guardamos la URL en el objeto Receta
         );
 
         if (!mounted) return;
         setState(() {
           _recetaActual = recetaMapeada;
-          _imagenUrl = meal['strMealThumb'] as String?;
+          _imagenUrl = urlFoto;
           _categoria = meal['strCategory'] as String?;
           _cargando = false;
         });
@@ -894,7 +1245,6 @@ class _PantallaDescubrirRecetaState extends State<PantallaDescubrirReceta> {
                         ),
                       ),
                     ),
-                    // Barra inferior fija con los dos botones de acción
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
