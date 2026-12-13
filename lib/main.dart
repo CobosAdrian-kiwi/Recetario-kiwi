@@ -50,6 +50,123 @@ void main() {
   );
 }
 
+// =========================================================================
+// SERVICIO DE IMAGEN (Bloque 1 y Bloque 2)
+// =========================================================================
+class ResultadoImagenProcesada {
+  final Uint8List pngBytes;
+  final int anchoOriginal;
+  final int altoOriginal;
+  final int anchoFinal;
+  final int altoFinal;
+  final bool fueRedimensionada;
+
+  ResultadoImagenProcesada({
+    required this.pngBytes,
+    required this.anchoOriginal,
+    required this.altoOriginal,
+    required this.anchoFinal,
+    required this.altoFinal,
+    required this.fueRedimensionada,
+  });
+}
+
+class ImagenService {
+  static const int maxAnchoPermitido = 800;
+  final ImagePicker _picker = ImagePicker();
+
+  /// Selecciona una imagen JPEG desde galería/archivos (CE 3.b)
+  Future<XFile?> seleccionarImagenJpeg() async {
+    return _picker.pickImage(
+      source: ImageSource.gallery,
+      requestFullMetadata: true,
+    );
+  }
+
+  /// Obtiene ancho y alto originales de los bytes de una imagen
+  Size obtenerDimensiones(Uint8List bytes) {
+    final img.Image? decodificada = img.decodeImage(bytes);
+    if (decodificada == null) {
+      throw Exception('No se pudo leer la imagen.');
+    }
+    return Size(
+      decodificada.width.toDouble(),
+      decodificada.height.toDouble(),
+    );
+  }
+
+  /// Redimensiona a máx. 800 px de ancho sin ampliar imágenes menores (CE 3.d)
+  /// y convierte a PNG (CE 3.c)
+  ResultadoImagenProcesada procesarYConvertirAPng(
+    Uint8List bytesOriginales, {
+    required bool aplicarLimite800,
+  }) {
+    final img.Image? original = img.decodeImage(bytesOriginales);
+    if (original == null) {
+      throw Exception('Formato de imagen no válido.');
+    }
+
+    final int anchoOrig = original.width;
+    final int altoOrig = original.height;
+
+    img.Image imagenTrabajo = original;
+    bool redimensionada = false;
+
+    // Solo reduce si el ancho supera 800 px; si es <= 800 px evita ampliaciones
+    if (aplicarLimite800 && anchoOrig > maxAnchoPermitido) {
+      final int nuevoAlto =
+          ((altoOrig * maxAnchoPermitido) / anchoOrig).round();
+      imagenTrabajo = img.copyResize(
+        original,
+        width: maxAnchoPermitido,
+        height: nuevoAlto,
+        interpolation: img.Interpolation.linear,
+      );
+      redimensionada = true;
+    }
+
+    final Uint8List pngBytes = Uint8List.fromList(img.encodePng(imagenTrabajo));
+
+    return ResultadoImagenProcesada(
+      pngBytes: pngBytes,
+      anchoOriginal: anchoOrig,
+      altoOriginal: altoOrig,
+      anchoFinal: imagenTrabajo.width,
+      altoFinal: imagenTrabajo.height,
+      fueRedimensionada: redimensionada,
+    );
+  }
+
+  /// Descarga bytes de red para poder procesarlos
+  Future<Uint8List> descargarBytesDesdeUrl(String url) async {
+    final respuesta = await http.get(Uri.parse(url));
+    if (respuesta.statusCode != 200) {
+      throw Exception('Error de red (${respuesta.statusCode})');
+    }
+    return respuesta.bodyBytes;
+  }
+
+  /// Descarga el archivo PNG resultante
+  Future<void> descargarPng({
+    required Uint8List pngBytes,
+    required String nombreBase,
+  }) async {
+    final nombreLimpio = nombreBase
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+
+    await FileSaver.instance.saveFile(
+      name: nombreLimpio.isEmpty ? 'receta_imagen' : nombreLimpio,
+      bytes: pngBytes,
+      ext: 'png',
+      mimeType: MimeType.png,
+    );
+  }
+}
+
+// =========================================================================
+// PANTALLA PRINCIPAL
+// =========================================================================
 class MainApp extends StatefulWidget {
   const MainApp({super.key});
 
@@ -121,7 +238,7 @@ class _MainAppState extends State<MainApp> {
             onPressed: _irADescubrir,
             icon: const Icon(Icons.search),
             tooltip: 'Descubrir Recetas',
-          )
+          ),
         ],
       ),
       floatingActionButton: FloatingActionButton(
@@ -222,6 +339,11 @@ class _MainAppState extends State<MainApp> {
         recetas[index] = recetaActualizada;
       });
       await _guardarRecetas();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Imagen de la receta guardada')),
+        );
+      }
     }
   }
 
@@ -260,6 +382,9 @@ class _MainAppState extends State<MainApp> {
   }
 }
 
+// =========================================================================
+// MODELO RECETA
+// =========================================================================
 class Receta {
   final String titulo;
   List<String> ingredientes;
@@ -267,8 +392,8 @@ class Receta {
   final IconData icono;
   final Color colorFondo;
   final int minutosPreparacion;
-  final String? imagenUrl;    // Para recetas descubiertas por API
-  final String? imagenBase64; // Para imágenes subidas desde el dispositivo
+  final String? imagenUrl;
+  final String? imagenBase64;
 
   Receta({
     required this.titulo,
@@ -336,8 +461,19 @@ class Receta {
       imagenBase64: json['imagenBase64'] as String?,
     );
   }
+
+  void anadirIngrediente(String ingrediente) {
+    ingredientes.add(ingrediente);
+  }
+
+  void eliminarIngrediente(String ingrediente) {
+    ingredientes.remove(ingrediente);
+  }
 }
 
+// =========================================================================
+// TARJETA RECETA
+// =========================================================================
 class TarjetaReceta extends StatefulWidget {
   final Receta receta;
   final VoidCallback? onEditar;
@@ -499,7 +635,7 @@ class _TarjetaRecetaState extends State<TarjetaReceta> {
                           IconButton(
                             onPressed: widget.onVerDetalle,
                             icon: const Icon(Icons.description_outlined),
-                            tooltip: 'Ver ficha completa',
+                            tooltip: 'Ver detalle e imagen',
                           ),
                       ],
                     ),
@@ -515,7 +651,7 @@ class _TarjetaRecetaState extends State<TarjetaReceta> {
 }
 
 // =========================================================================
-// NUEVA PANTALLA DE DETALLE DE RECETA (CON SUBIDA, CONVERSIÓN A PNG Y DESCARGA)
+// PANTALLA DETALLE RECETA (SELECCIÓN JPEG, DIMENSIONES, 800PX Y PNG)
 // =========================================================================
 class PantallaDetalleReceta extends StatefulWidget {
   final Receta receta;
@@ -527,94 +663,166 @@ class PantallaDetalleReceta extends StatefulWidget {
 }
 
 class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
+  final ImagenService _imagenService = ImagenService();
+
   late Receta _receta;
-  bool _procesandoImagen = false;
+  Uint8List? _bytesOriginales;
+  Uint8List? _bytesActuales;
+
+  int? _anchoOriginal;
+  int? _altoOriginal;
+  int? _anchoActual;
+  int? _altoActual;
+  String _estadoImagen = 'Sin imagen cargada';
+  bool _procesando = false;
   bool _huboCambios = false;
 
   @override
   void initState() {
     super.initState();
     _receta = widget.receta;
+    _inicializarImagenExistente();
   }
 
-  /// Selecciona una imagen de la galería, la convierte a PNG y la guarda en la receta
-  Future<void> _subirYConvertirAPng() async {
-    final picker = ImagePicker();
-    final XFile? archivo = await picker.pickImage(source: ImageSource.gallery);
-    if (archivo == null) return;
-
-    setState(() => _procesandoImagen = true);
-
-    try {
-      final bytesOriginales = await archivo.readAsBytes();
-      final imagenDecodificada = img.decodeImage(bytesOriginales);
-
-      if (imagenDecodificada == null) {
-        throw Exception('Formato de imagen no soportado');
+  Future<void> _inicializarImagenExistente() async {
+    if (_receta.imagenBase64 != null) {
+      try {
+        final bytes = base64Decode(_receta.imagenBase64!);
+        final dims = _imagenService.obtenerDimensiones(bytes);
+        setState(() {
+          _bytesOriginales = bytes;
+          _bytesActuales = bytes;
+          _anchoOriginal = dims.width.toInt();
+          _altoOriginal = dims.height.toInt();
+          _anchoActual = dims.width.toInt();
+          _altoActual = dims.height.toInt();
+          _estadoImagen = 'Formato: PNG guardado';
+        });
+      } catch (_) {}
+    } else if (_receta.imagenUrl != null && _receta.imagenUrl!.isNotEmpty) {
+      setState(() => _procesando = true);
+      try {
+        final bytes =
+            await _imagenService.descargarBytesDesdeUrl(_receta.imagenUrl!);
+        final dims = _imagenService.obtenerDimensiones(bytes);
+        if (!mounted) return;
+        setState(() {
+          _bytesOriginales = bytes;
+          _bytesActuales = bytes;
+          _anchoOriginal = dims.width.toInt();
+          _altoOriginal = dims.height.toInt();
+          _anchoActual = dims.width.toInt();
+          _altoActual = dims.height.toInt();
+          _estadoImagen = 'Imagen de red (original)';
+        });
+      } catch (_) {
+        if (mounted) {
+          setState(() => _estadoImagen = 'Imagen externa (URL)');
+        }
+      } finally {
+        if (mounted) setState(() => _procesando = false);
       }
-
-      // Convertir a PNG
-      final Uint8List pngBytes = Uint8List.fromList(img.encodePng(imagenDecodificada));
-      final String base64Png = base64Encode(pngBytes);
-
-      setState(() {
-        _receta = _receta.copyWith(imagenBase64: base64Png);
-        _huboCambios = true;
-      });
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Imagen subida y convertida a PNG')),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error al procesar la imagen: $e')),
-      );
-    } finally {
-      if (mounted) setState(() => _procesandoImagen = false);
     }
   }
 
-  /// Descarga la imagen actual de la receta en formato .png
-  Future<void> _descargarPng() async {
-    if (_receta.imagenBase64 == null && _receta.imagenUrl == null) {
+  /// Botón 1: Seleccionar imagen JPEG y mostrar dimensiones originales (CE 3.b)
+  Future<void> _seleccionarImagenJpeg() async {
+    final XFile? archivo = await _imagenService.seleccionarImagenJpeg();
+    if (archivo == null) return;
+
+    setState(() => _procesando = true);
+
+    try {
+      final bytes = await archivo.readAsBytes();
+      final dims = _imagenService.obtenerDimensiones(bytes);
+
+      if (!mounted) return;
+      setState(() {
+        _bytesOriginales = bytes;
+        _bytesActuales = bytes;
+        _anchoOriginal = dims.width.toInt();
+        _altoOriginal = dims.height.toInt();
+        _anchoActual = dims.width.toInt();
+        _altoActual = dims.height.toInt();
+        _estadoImagen = 'Original seleccionada (${archivo.name})';
+      });
+    } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Primero sube una imagen para descargarla')),
+        SnackBar(content: Text('Error al cargar JPEG: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _procesando = false);
+    }
+  }
+
+  /// Botón 2: Redimensionar a máx. 800 px manteniendo proporción + convertir a PNG (CE 3.d y CE 3.c)
+  Future<void> _redimensionarYConvertirAPng() async {
+    if (_bytesOriginales == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Selecciona primero una imagen')),
       );
       return;
     }
 
-    setState(() => _procesandoImagen = true);
+    setState(() => _procesando = true);
 
     try {
-      Uint8List pngBytes;
+      final resultado = _imagenService.procesarYConvertirAPng(
+        _bytesOriginales!,
+        aplicarLimite800: true,
+      );
 
-      if (_receta.imagenBase64 != null) {
-        // Ya está convertida a PNG en Base64
-        pngBytes = base64Decode(_receta.imagenBase64!);
-      } else {
-        // Viene de URL (TheMealDB suele ser JPG): la descargamos y convertimos a PNG
-        final respuesta = await http.get(Uri.parse(_receta.imagenUrl!));
-        if (respuesta.statusCode != 200) {
-          throw Exception('No se pudo descargar la imagen original');
-        }
-        final imagenDecodificada = img.decodeImage(respuesta.bodyBytes);
-        if (imagenDecodificada == null) {
-          throw Exception('Error al decodificar la imagen de red');
-        }
-        pngBytes = Uint8List.fromList(img.encodePng(imagenDecodificada));
-      }
+      final String base64Png = base64Encode(resultado.pngBytes);
 
-      final nombreLimpio = _receta.titulo
-          .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+      if (!mounted) return;
+      setState(() {
+        _bytesActuales = resultado.pngBytes;
+        _anchoOriginal = resultado.anchoOriginal;
+        _altoOriginal = resultado.altoOriginal;
+        _anchoActual = resultado.anchoFinal;
+        _altoActual = resultado.altoFinal;
+        _receta = _receta.copyWith(imagenBase64: base64Png);
+        _huboCambios = true;
+        _estadoImagen = resultado.fueRedimensionada
+            ? 'Redimensionada a 800 px de ancho y convertida a PNG'
+            : 'Ancho <= 800 px (sin ampliar) y convertida a PNG';
+      });
 
-      await FileSaver.instance.saveFile(
-        name: nombreLimpio.isEmpty ? 'receta' : nombreLimpio,
-        bytes: pngBytes,
-        ext: 'png',
-        mimeType: MimeType.png,
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_estadoImagen)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al procesar imagen: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _procesando = false);
+    }
+  }
+
+  /// Botón 3: Descargar en formato PNG
+  Future<void> _descargarPng() async {
+    if (_bytesActuales == null && _bytesOriginales == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No hay ninguna imagen para descargar')),
+      );
+      return;
+    }
+
+    setState(() => _procesando = true);
+
+    try {
+      // Garantiza que siempre se descargue en formato PNG válido
+      final resultado = _imagenService.procesarYConvertirAPng(
+        _bytesActuales ?? _bytesOriginales!,
+        aplicarLimite800: false,
+      );
+
+      await _imagenService.descargarPng(
+        pngBytes: resultado.pngBytes,
+        nombreBase: _receta.titulo,
       );
 
       if (!mounted) return;
@@ -627,16 +835,16 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
         SnackBar(content: Text('Error al descargar PNG: $e')),
       );
     } finally {
-      if (mounted) setState(() => _procesandoImagen = false);
+      if (mounted) setState(() => _procesando = false);
     }
   }
 
   Widget _construirVisorImagen() {
-    if (_receta.imagenBase64 != null) {
+    if (_bytesActuales != null) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: Image.memory(
-          base64Decode(_receta.imagenBase64!),
+          _bytesActuales!,
           height: 220,
           width: double.infinity,
           fit: BoxFit.cover,
@@ -656,7 +864,6 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
       );
     }
 
-    // Placeholder si la receta aún no tiene imagen
     return Container(
       height: 180,
       width: double.infinity,
@@ -671,7 +878,7 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
           Icon(_receta.icono, size: 48, color: Colors.green.shade800),
           const SizedBox(height: 8),
           Text(
-            'Sin imagen todavía',
+            'Sin imagen seleccionada',
             style: TextStyle(
               color: Colors.green.shade900,
               fontWeight: FontWeight.w600,
@@ -682,10 +889,54 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
     );
   }
 
+  Widget _construirPanelDimensiones() {
+    final String textoOriginal = (_anchoOriginal != null && _altoOriginal != null)
+        ? '$_anchoOriginal × $_altoOriginal px'
+        : '—';
+
+    final String textoActual = (_anchoActual != null && _altoActual != null)
+        ? '$_anchoActual × $_altoActual px'
+        : '—';
+
+    final String relacionAspecto =
+        (_anchoActual != null && _altoActual != null && _altoActual! > 0)
+            ? (_anchoActual! / _altoActual!).toStringAsFixed(2)
+            : '—';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.green.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.green.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Dimensiones originales: $textoOriginal',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Dimensiones actuales: $textoActual  (Proporción: $relacionAspecto)',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _estadoImagen,
+            style: TextStyle(fontSize: 13, color: Colors.green.shade900),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final bool tieneImagen =
-        _receta.imagenBase64 != null || _receta.imagenUrl != null;
+        _bytesActuales != null || _bytesOriginales != null;
 
     return PopScope(
       canPop: false,
@@ -705,7 +956,7 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
         ),
         body: Column(
           children: [
-            if (_procesandoImagen) const LinearProgressIndicator(),
+            if (_procesando) const LinearProgressIndicator(),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(16),
@@ -713,6 +964,8 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _construirVisorImagen(),
+                    const SizedBox(height: 10),
+                    _construirPanelDimensiones(),
                     const SizedBox(height: 16),
                     Text(
                       _receta.titulo,
@@ -761,9 +1014,9 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
                 ),
               ),
             ),
-            // Barra inferior fija igual que en PantallaDescubrirReceta
+            // Barra inferior con los 3 botones solicitados
             Container(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: Theme.of(context).scaffoldBackgroundColor,
                 boxShadow: const [
@@ -778,25 +1031,45 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed:
-                          _procesandoImagen ? null : _subirYConvertirAPng,
-                      icon: const Icon(Icons.upload_file),
-                      label: Text(tieneImagen ? 'Cambiar foto' : 'Subir foto'),
+                      onPressed: _procesando ? null : _seleccionarImagenJpeg,
+                      icon: const Icon(Icons.upload_file, size: 18),
+                      label: const Text(
+                        'Subir JPEG',
+                        textAlign: TextAlign.center,
+                      ),
                       style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: (_procesando || !tieneImagen)
+                          ? null
+                          : _redimensionarYConvertirAPng,
+                      icon: const Icon(Icons.photo_size_select_large, size: 18),
+                      label: const Text(
+                        '800px + PNG',
+                        textAlign: TextAlign.center,
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: ElevatedButton.icon(
-                      onPressed: (_procesandoImagen || !tieneImagen)
-                          ? null
-                          : _descargarPng,
-                      icon: const Icon(Icons.download),
-                      label: const Text('Descargar PNG'),
+                      onPressed:
+                          (_procesando || !tieneImagen) ? null : _descargarPng,
+                      icon: const Icon(Icons.download, size: 18),
+                      label: const Text(
+                        'Descargar PNG',
+                        textAlign: TextAlign.center,
+                      ),
                       style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
                     ),
                   ),
@@ -811,7 +1084,7 @@ class _PantallaDetalleRecetaState extends State<PantallaDetalleReceta> {
 }
 
 // =========================================================================
-// PANTALLA FORMULARIO RECETA (PRESERVANDO IMAGEN AL EDITAR)
+// PANTALLA FORMULARIO RECETA
 // =========================================================================
 class PantallaNuevaReceta extends StatefulWidget {
   final Receta? recetaInicial;
@@ -1065,7 +1338,7 @@ class _PantallaNuevaEstado extends State<PantallaNuevaReceta> {
 }
 
 // =========================================================================
-// PANTALLA DESCUBRIR RECETA (AHORA GUARDA TAMBIÉN LA URL DE LA IMAGEN)
+// PANTALLA DESCUBRIR RECETA
 // =========================================================================
 class PantallaDescubrirReceta extends StatefulWidget {
   const PantallaDescubrirReceta({super.key});
@@ -1095,7 +1368,8 @@ class _PantallaDescubrirRecetaState extends State<PantallaDescubrirReceta> {
     });
 
     try {
-      final url = Uri.parse('https://www.themealdb.com/api/json/v1/1/random.php');
+      final url =
+          Uri.parse('https://www.themealdb.com/api/json/v1/1/random.php');
       final respuesta = await http.get(url);
 
       if (respuesta.statusCode == 200) {
@@ -1129,7 +1403,7 @@ class _PantallaDescubrirRecetaState extends State<PantallaDescubrirReceta> {
           minutosPreparacion: 30,
           icono: Icons.public,
           colorFondo: Colors.green.shade200,
-          imagenUrl: urlFoto, // Guardamos la URL en el objeto Receta
+          imagenUrl: urlFoto,
         );
 
         if (!mounted) return;
