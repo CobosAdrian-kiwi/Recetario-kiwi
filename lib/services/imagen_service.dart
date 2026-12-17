@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui';
 
 import 'package:file_saver/file_saver.dart';
 import 'package:http/http.dart' as http;
@@ -27,28 +28,31 @@ class ImagenService {
   static const int maxAnchoPermitido = 800;
   final ImagePicker _picker = ImagePicker();
 
-  /// Selecciona una imagen JPEG desde galería/archivos
   Future<XFile?> seleccionarImagenJpeg() async {
     return _picker.pickImage(
       source: ImageSource.gallery,
-      // En algunas plataformas el filtro de tipo ayuda a priorizar JPEG
       requestFullMetadata: true,
     );
   }
 
-  /// Decodifica bytes y devuelve sus dimensiones originales
-  img.Image? decodificarImagen(Uint8List bytes) {
-    return img.decodeImage(bytes);
+  Size obtenerDimensiones(Uint8List bytes) {
+    final img.Image? decodificada = img.decodeImage(bytes);
+    if (decodificada == null) {
+      throw Exception('No se pudo leer la imagen.');
+    }
+    return Size(
+      decodificada.width.toDouble(),
+      decodificada.height.toDouble(),
+    );
   }
 
-  /// Redimensiona (si ancho > 800 px, sin ampliar si es <= 800 px) y convierte a PNG
   ResultadoImagenProcesada procesarYConvertirAPng(
     Uint8List bytesOriginales, {
     required bool aplicarLimite800,
   }) {
     final img.Image? original = img.decodeImage(bytesOriginales);
     if (original == null) {
-      throw Exception('No se pudo decodificar la imagen seleccionada.');
+      throw Exception('Formato de imagen no válido.');
     }
 
     final int anchoOrig = original.width;
@@ -57,9 +61,9 @@ class ImagenService {
     img.Image imagenTrabajo = original;
     bool redimensionada = false;
 
-    // Evita ampliaciones innecesarias: solo reduce si anchoOrig > 800
     if (aplicarLimite800 && anchoOrig > maxAnchoPermitido) {
-      final int nuevoAlto = ((altoOrig * maxAnchoPermitido) / anchoOrig).round();
+      final int nuevoAlto =
+          ((altoOrig * maxAnchoPermitido) / anchoOrig).round();
       imagenTrabajo = img.copyResize(
         original,
         width: maxAnchoPermitido,
@@ -81,7 +85,14 @@ class ImagenService {
     );
   }
 
-  /// Descarga bytes PNG con el nombre indicado
+  Future<Uint8List> descargarBytesDesdeUrl(String url) async {
+    final respuesta = await http.get(Uri.parse(url));
+    if (respuesta.statusCode != 200) {
+      throw Exception('Error de red (${respuesta.statusCode})');
+    }
+    return respuesta.bodyBytes;
+  }
+
   Future<void> descargarPng({
     required Uint8List pngBytes,
     required String nombreBase,
@@ -96,18 +107,5 @@ class ImagenService {
       ext: 'png',
       mimeType: MimeType.png,
     );
-  }
-
-  /// Descarga una imagen desde URL y la convierte a PNG
-  Future<Uint8List> descargarYConvertirUrlAPng(String url) async {
-    final respuesta = await http.get(Uri.parse(url));
-    if (respuesta.statusCode != 200) {
-      throw Exception('Error al descargar imagen de red (${respuesta.statusCode})');
-    }
-    final decodificada = img.decodeImage(respuesta.bodyBytes);
-    if (decodificada == null) {
-      throw Exception('No se pudo leer la imagen descargada.');
-    }
-    return Uint8List.fromList(img.encodePng(decodificada));
   }
 }
