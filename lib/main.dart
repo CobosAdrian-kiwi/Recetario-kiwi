@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/pantalla_descubrir_receta.dart';
 import 'screens/pantalla_detalle_receta.dart';
 import 'screens/pantalla_nueva_receta.dart';
+import 'screens/pantalla_videos_utiles.dart';
 
 void main() {
   runApp(
@@ -121,7 +122,7 @@ class _MainAppState extends State<MainApp> {
             tooltip: 'Descubrir Recetas',
           ),
           IconButton(
-            onPressed: _irADescubrir,
+            onPressed: _irAVideos,
             icon: const Icon(Icons.video_collection),
             tooltip: 'Vídeos Útiles',
           ),
@@ -232,6 +233,15 @@ class _MainAppState extends State<MainApp> {
       }
     }
   }
+
+  Future<void> _irAVideos() async {
+  await Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (context) => const PantallaVideosUtiles(),
+    ),
+  );
+}
 
   Future<void> eliminarReceta(Receta receta) async {
     setState(() {
